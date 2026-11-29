@@ -150,3 +150,61 @@ describe("Solinteg adapter lifecycle", () => {
         expect(adapter.timers).to.have.length(1);
     });
 });
+
+describe("refused register blocks", () => {
+    const refused = () =>
+        Object.assign(new Error("Modbus exception 2: Illegal data address"), {
+            modbusCode: 2,
+        });
+
+    function adapterWith(read) {
+        const adapter = loadAdapter();
+        adapter.modbus = {
+            connected: true,
+            readHoldingBlock: read,
+            close() {},
+        };
+        adapter.fastBlocks = [
+            {
+                startAddress: 100,
+                length: 1,
+                defs: [{ id: "a", address: 100, type: "u16" }],
+            },
+            {
+                startAddress: 200,
+                length: 1,
+                defs: [{ id: "b", address: 200, type: "u16" }],
+            },
+        ];
+        return adapter;
+    }
+
+    it("reads the other blocks and shows which one is refused", async () => {
+        const adapter = adapterWith(async (address) => {
+            if (address === 100) {
+                throw refused();
+            }
+            return [7];
+        });
+        await adapter._poll("fast");
+        expect(adapter.states.get("a")).to.equal(null);
+        expect(adapter.states.get("b")).to.equal(7);
+        expect(adapter.states.get("info.connection")).to.equal(true);
+        expect(adapter.states.get("info.lastError")).to.include(
+            "Illegal data address",
+        );
+    });
+
+    it("fails the poll if nothing answers or the connection breaks", async () => {
+        for (const error of [refused(), new Error("Timed out")]) {
+            const adapter = adapterWith(async () => {
+                throw error;
+            });
+            const failure = await adapter._poll("fast").then(
+                () => null,
+                (caught) => caught,
+            );
+            expect(failure).to.equal(error);
+        }
+    });
+});

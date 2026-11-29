@@ -34,6 +34,8 @@ class Solinteg extends utils.Adapter {
         this.fastBlocks = [];
         this.slowBlocks = [];
         this.consecutiveErrors = 0;
+        /** @type {Map<number, string>} register blocks the inverter currently refuses */
+        this.refusedBlocks = new Map();
         this.connectFailures = 0;
         this.reconnectNotBefore = 0;
     }
@@ -238,11 +240,30 @@ class Solinteg extends utils.Adapter {
         }
 
         const blocks = group === "fast" ? this.fastBlocks : this.slowBlocks;
+        let answered = 0;
+        let refusal = null;
         for (const block of blocks) {
-            const words = await this.modbus.readHoldingBlock(
-                block.startAddress,
-                block.length,
-            );
+            if (this.unloaded) {
+                this.modbus.close();
+                return;
+            }
+            let words;
+            try {
+                words = await this.modbus.readHoldingBlock(
+                    block.startAddress,
+                    block.length,
+                );
+            } catch (error) {
+                // a Modbus exception concerns this block only (e.g. no battery data), anything else the connection
+                if (error.modbusCode === undefined) {
+                    throw error;
+                }
+                refusal = error;
+                await this._reportBlock(block, error);
+                continue;
+            }
+            answered++;
+            await this._reportBlock(block);
             for (const def of block.defs) {
                 const offset = def.address - block.startAddress;
                 const length = ModbusClient.registerLength(def);
@@ -258,10 +279,44 @@ class Solinteg extends utils.Adapter {
             }
         }
 
+        if (refusal && !answered) {
+            throw refusal;
+        }
+
         await this.setStateAsync("info.connection", true, true);
         await this.setStateAsync("info.lastSuccess", Date.now(), true);
-        await this.setStateAsync("info.lastError", "", true);
+        await this.setStateAsync(
+            "info.lastError",
+            [...this.refusedBlocks.values()].join("; "),
+            true,
+        );
         this.consecutiveErrors = 0;
+    }
+
+    /**
+     * Logs a refused register block once, clears its states, and logs when it answers again.
+     *
+     * @param {{startAddress: number, defs: Array<{id: string}>}} block register block
+     * @param {Error} [error] the refusal, omitted if the block answered
+     */
+    async _reportBlock(block, error) {
+        if (!error) {
+            if (this.refusedBlocks.delete(block.startAddress)) {
+                this.log.info(
+                    `Registers from ${block.startAddress} can be read again.`,
+                );
+            }
+            return;
+        }
+        const message = `Registers from ${block.startAddress} (${block.defs[0].id} ...): ${error.message}`;
+        if (!this.refusedBlocks.has(block.startAddress)) {
+            this.log.warn(`${message}. The other values are still read.`);
+        }
+        this.refusedBlocks.set(block.startAddress, message);
+        // no value is better than an old one that looks current
+        for (const def of block.defs) {
+            await this.setStateAsync(def.id, null, true);
+        }
     }
 
     async _handlePollError(error) {

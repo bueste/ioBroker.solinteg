@@ -167,6 +167,13 @@ Pull requests are welcome, especially to verify/correct register addresses again
     ### **WORK IN PROGRESS**
 -->
 
+### **WORK IN PROGRESS**
+
+- Fix: the name of battery.power had the sign the wrong way round: positive is discharging, negative is charging (the value itself is unchanged)
+- Fix: writes to EMS registers only accept values the register is defined for: no booleans for numbers, only listed modes, no values that do not fit into the register
+- Fix: a register block the inverter refuses no longer stops the other values and causes reconnects
+- Fix: dropped and pending connections are closed properly, the connection attempt has a timeout
+
 ### 0.1.10 (2026-11-02)
 
 - Fix: the writable `ems.*` states were never subscribed, so every write to them was ignored. The adapter now subscribes to `ems.*` on start.
